@@ -1,0 +1,130 @@
+name: Build SmileyPay
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.1'
+
+      - name: Write mod files
+        run: |
+          mkdir -p src/main/java/smileypay src/main/resources
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'smileypay'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT'
+          }
+          version = '1.0.0'
+          dependencies {
+              minecraft 'com.mojang:minecraft:26.1.1'
+              implementation 'net.fabricmc:fabric-loader:0.19.3'
+              implementation 'net.fabricmc.fabric-api:fabric-api:0.145.4+26.1.1'
+          }
+          tasks.withType(JavaCompile).configureEach {
+              options.release = 25
+              options.encoding = 'UTF-8'
+          }
+          EOF
+
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "smileypay",
+            "version": "1.0.0",
+            "name": "SmileyPay Alerts",
+            "environment": "client",
+            "entrypoints": { "client": ["smileypay.SmileyPay"] },
+            "depends": { "minecraft": "~26.1", "fabric-api": "*" }
+          }
+          EOF
+
+          cat > src/main/java/smileypay/SmileyPay.java <<'EOF'
+          package smileypay;
+
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+          import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+          import net.minecraft.client.DeltaTracker;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.Font;
+          import net.minecraft.client.gui.GuiGraphicsExtractor;
+          import net.minecraft.resources.Identifier;
+
+          public class SmileyPay implements ClientModInitializer {
+              private static final Pattern PAY = Pattern.compile(
+                  "^[^\u00bb]{0,30}\u00bb\\s*(\\S.{0,19}?) has been received from (\\.?\\w{1,16})\\.?\\s*$");
+              private static final long SHOW = 5000, SLIDE = 300;
+              private static final List<Card> CARDS = new ArrayList<>();
+
+              private static class Card {
+                  final String title, amount;
+                  long start;
+                  Card(String title, String amount) { this.title = title; this.amount = amount; }
+              }
+
+              @Override
+              public void onInitializeClient() {
+                  ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+                      if (overlay) return;
+                      String text = message.getString().replaceAll("\u00a7.", "");
+                      if (text.contains("PLAYER ")) return;
+                      Matcher m = PAY.matcher(text);
+                      if (m.find()) CARDS.add(new Card(m.group(2) + " sent you", m.group(1)));
+                  });
+                  HudElementRegistry.addLast(
+                      Identifier.fromNamespaceAndPath("smileypay", "alerts"), SmileyPay::draw);
+              }
+
+              private static void draw(GuiGraphicsExtractor g, DeltaTracker delta) {
+                  long now = System.currentTimeMillis();
+                  CARDS.removeIf(c -> c.start != 0 && now - c.start > SHOW);
+                  Font font = Minecraft.getInstance().font;
+                  for (int i = 0; i < Math.min(3, CARDS.size()); i++) {
+                      Card c = CARDS.get(i);
+                      if (c.start == 0) c.start = now;
+                      long age = now - c.start;
+                      float p = Math.min(1f, Math.min(age, SHOW - age) / (float) SLIDE);
+                      p = 1 - (1 - p) * (1 - p);
+                      int w = Math.max(font.width(c.title), font.width(c.amount)) + 16;
+                      int x = g.guiWidth() - (int) ((w + 4) * p);
+                      int y = 6 + i * 30;
+                      g.fill(x, y, x + w, y + 26, 0xE0101018);
+                      g.fill(x, y, x + 3, y + 26, 0xFF33FF77);
+                      g.text(font, c.title, x + 9, y + 4, 0xFFFFFFFF, true);
+                      g.text(font, c.amount, x + 9, y + 15, 0xFF55FF55, true);
+                  }
+              }
+          }
+          EOF
+
+      - name: Build
+        run: gradle build --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmileyPay-jar
+          path: build/libs/*.jar
